@@ -1,0 +1,93 @@
+name: Schedule 965
+on: [push, workflow_dispatch]
+permissions: {}
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compile and package
+        run: |
+          set -eu
+          app=Payload/Schedule.app
+          mkdir -p "$app"
+          cat > main.swift <<'SWIFT'
+          import UIKit
+          import WebKit
+          final class Schedule: UIViewController, WKNavigationDelegate {
+              let web = WKWebView()
+              let home = URL(string:"https://karacikov-raspisanie.github.io/")!
+              let refresh = UIRefreshControl()
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  view.backgroundColor = .systemBackground
+                  web.navigationDelegate = self
+                  web.allowsBackForwardNavigationGestures = true
+                  web.translatesAutoresizingMaskIntoConstraints = false
+                  view.addSubview(web)
+                  let area = view.safeAreaLayoutGuide
+                  NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo:area.topAnchor),
+                      web.bottomAnchor.constraint(equalTo:area.bottomAnchor),
+                      web.leadingAnchor.constraint(equalTo:area.leadingAnchor),
+                      web.trailingAnchor.constraint(equalTo:area.trailingAnchor)])
+                  refresh.addTarget(self, action:#selector(reloadPage), for:.valueChanged)
+                  web.scrollView.refreshControl = refresh
+                  web.scrollView.alwaysBounceVertical = true
+                  reloadPage()
+              }
+              @objc func reloadPage() {
+                  web.load(URLRequest(url:home, cachePolicy:.reloadIgnoringLocalCacheData))
+              }
+              func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) { refresh.endRefreshing() }
+              func failed(_ error: Error) {
+                  refresh.endRefreshing()
+                  guard (error as NSError).code != NSURLErrorCancelled, presentedViewController == nil else { return }
+                  let alert = UIAlertController(title:"Не удалось загрузить расписание", message:error.localizedDescription, preferredStyle:.alert)
+                  alert.addAction(UIAlertAction(title:"Повторить", style:.default) { [weak self] _ in self?.reloadPage() })
+                  alert.addAction(UIAlertAction(title:"Закрыть", style:.cancel))
+                  present(alert, animated:true)
+              }
+              func webView(_ w: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+              func webView(_ w: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
+              func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                  guard let url = a.request.url else { decisionHandler(.cancel); return }
+                  if a.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
+                  if url.scheme == "https", url.host == home.host {
+                      if a.targetFrame == nil { decisionHandler(.cancel); w.load(a.request) } else { decisionHandler(.allow) }
+                      return
+                  }
+                  decisionHandler(.cancel)
+                  if ["https","http","tel","mailto"].contains(url.scheme ?? "") { UIApplication.shared.open(url) }
+              }
+          }
+          final class Delegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+                  window = UIWindow(frame:UIScreen.main.bounds)
+                  window?.rootViewController = Schedule()
+                  window?.makeKeyAndVisible()
+                  return true
+              }
+          }
+          UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(Delegate.self))
+          SWIFT
+          python3 - <<'PY'
+          import plistlib
+          with open('Payload/Schedule.app/Info.plist','wb') as f:
+              plistlib.dump(dict(CFBundleIdentifier='io.github.karacikov-raspisanie.schedule965',
+                  CFBundleName='Schedule',CFBundleDisplayName='Расписание 965',
+                  CFBundleExecutable='Schedule',CFBundleVersion='1',CFBundleShortVersionString='0.1',
+                  CFBundlePackageType='APPL',CFBundleInfoDictionaryVersion='6.0',
+                  MinimumOSVersion='16.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
+                  CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={}),f)
+          PY
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios16.0 -O main.swift -o "$app/Schedule"
+          codesign --force --sign - "$app"
+          zip -qr Schedule965.ipa Payload
+          unzip -t Schedule965.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Schedule965
+          path: Schedule965.ipa
+          retention-days: 7
