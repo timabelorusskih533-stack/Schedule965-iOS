@@ -1,8 +1,60 @@
 name: Schedule 965
-on: [push, workflow_dispatch]
+run-name: Schedule 965 · ${{ inputs.label || github.event.head_commit.message || 'Manual build' }}
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      label:
+        type: string
+        required: false
 permissions: {}
 jobs:
+  attempts:
+    if: github.event_name == 'push' && github.run_number == 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Try up to three times while macOS is unavailable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          api="repos/$GITHUB_REPOSITORY"
+          wf="$api/actions/workflows/Schedule965.yml"
+          for n in 1 2 3; do
+            start=$(date +%s)
+            test "$(gh api "$api/commits/main" --jq .sha)" = "$GITHUB_SHA" || exit 1
+            label="batch-$GITHUB_RUN_ID-try-$n"
+            gh api -X POST "$wf/dispatches" -f ref=main -f "inputs[label]=$label" >/dev/null
+            id=''
+            for i in {1..18}; do
+              sleep 5
+              id=$(gh api "$wf/runs?event=workflow_dispatch&branch=main" | jq -r --arg label "$label" '.workflow_runs[] | select(.display_title | endswith($label)) | .id' | head -1)
+              [ -z "$id" ] || break
+            done
+            test -n "$id" || exit 1
+            echo "Attempt $n: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id" | tee -a "$GITHUB_STEP_SUMMARY"
+            run="$api/actions/runs/$id"
+            while true; do
+              state=$(gh api "$run" --jq '.conclusion // "pending"')
+              case "$state" in
+                success) exit 0 ;;
+                pending) sleep 30 ;;
+                failure) break ;;
+                *) exit 1 ;;
+              esac
+            done
+            gh api "$run/jobs" | jq -e 'any(.jobs[]; .name == "build" and (.conclusion == "cancelled" or .conclusion == "failure") and ([(.steps // [])[] | select(.name == "Compile and package" and (.conclusion == "failure" or .conclusion == "success" or .conclusion == "timed_out"))] | length == 0))' || exit 1
+            [ "$n" -lt 3 ] || exit 1
+            delay=$((start + 1800 - $(date +%s)))
+            if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+          done
   build:
+    if: github.event_name == 'workflow_dispatch' || github.run_number != 4
     runs-on: macos-15
     timeout-minutes: 10
     steps:
