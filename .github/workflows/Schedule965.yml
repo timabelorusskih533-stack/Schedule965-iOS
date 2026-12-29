@@ -3,7 +3,7 @@ on: [push, workflow_dispatch]
 permissions: {}
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - name: Compile and package
